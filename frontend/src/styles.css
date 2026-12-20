@@ -184,13 +184,14 @@ h2 { margin: 0 0 12px; font-size: 1.2rem; font-weight: 600; }
 }
 .suggestions li {
   display: flex;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  gap: 1px;
   padding: 8px 10px;
   border-radius: 7px;
   cursor: pointer;
   font-size: 0.9rem;
 }
 .suggestions li.active { background: rgba(255, 255, 255, 0.1); }
-.suggestions .hint { color: #8c8c94; font-size: 0.78rem; white-space: nowrap; }
+.suggestions .hint { color: #8c8c94; font-size: 0.76rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestions { max-height: 320px; }
 .suggestions .empty { color: #8c8c94; cursor: default; }

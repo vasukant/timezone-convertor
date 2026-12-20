@@ -53,35 +53,128 @@ public class TimeZoneService {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("hh:mm a", Locale.ENGLISH);
     private static final DateTimeFormatter ZONE_ABBR = DateTimeFormatter.ofPattern("z", Locale.ENGLISH);
 
+    /** US state -> its main zone. States split across zones use the zone most residents follow. */
+    private static final Map<String, String[]> US_STATES = new LinkedHashMap<>();
+    static {
+        String E = "America/New_York", C = "America/Chicago", M = "America/Denver", P = "America/Los_Angeles";
+        Object[][] rows = {
+            {"AL", "Alabama", C}, {"AK", "Alaska", "America/Anchorage"}, {"AZ", "Arizona", "America/Phoenix"},
+            {"AR", "Arkansas", C}, {"CA", "California", P}, {"CO", "Colorado", M}, {"CT", "Connecticut", E},
+            {"DE", "Delaware", E}, {"DC", "District of Columbia", E}, {"FL", "Florida", E}, {"GA", "Georgia", E},
+            {"HI", "Hawaii", "Pacific/Honolulu"}, {"ID", "Idaho", "America/Boise"}, {"IL", "Illinois", C},
+            {"IN", "Indiana", "America/Indiana/Indianapolis"}, {"IA", "Iowa", C}, {"KS", "Kansas", C},
+            {"KY", "Kentucky", E}, {"LA", "Louisiana", C}, {"ME", "Maine", E}, {"MD", "Maryland", E},
+            {"MA", "Massachusetts", E}, {"MI", "Michigan", "America/Detroit"}, {"MN", "Minnesota", C},
+            {"MS", "Mississippi", C}, {"MO", "Missouri", C}, {"MT", "Montana", M}, {"NE", "Nebraska", C},
+            {"NV", "Nevada", P}, {"NH", "New Hampshire", E}, {"NJ", "New Jersey", E}, {"NM", "New Mexico", M},
+            {"NY", "New York", E}, {"NC", "North Carolina", E}, {"ND", "North Dakota", C}, {"OH", "Ohio", E},
+            {"OK", "Oklahoma", C}, {"OR", "Oregon", P}, {"PA", "Pennsylvania", E}, {"RI", "Rhode Island", E},
+            {"SC", "South Carolina", E}, {"SD", "South Dakota", C}, {"TN", "Tennessee", C}, {"TX", "Texas", C},
+            {"UT", "Utah", M}, {"VT", "Vermont", E}, {"VA", "Virginia", E}, {"WA", "Washington", P},
+            {"WV", "West Virginia", E}, {"WI", "Wisconsin", C}, {"WY", "Wyoming", M},
+            {"PR", "Puerto Rico", "America/Puerto_Rico"}, {"GU", "Guam", "Pacific/Guam"},
+        };
+        for (Object[] r : rows) US_STATES.put((String) r[0], new String[]{(String) r[1], (String) r[2]});
+    }
+
+    /** A country's zones from the IANA zone.tab: code -> [zoneId, description]. */
+    private static final Map<String, List<String[]>> COUNTRY_ZONE_TABLE = loadZoneTable();
+
+    private static Map<String, List<String[]>> loadZoneTable() {
+        Map<String, List<String[]>> table = new TreeMap<>();
+        try (var in = TimeZoneService.class.getResourceAsStream("/zone.tab")) {
+            String text = new String(Objects.requireNonNull(in, "zone.tab missing").readAllBytes());
+            for (String line : text.split("\n")) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                String[] f = line.split("\t");
+                if (!ZoneId.getAvailableZoneIds().contains(f[2])) continue;
+                table.computeIfAbsent(f[0], k -> new ArrayList<>())
+                        .add(new String[]{f[2], f.length > 3 ? f[3] : ""});
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Could not read zone.tab", e);
+        }
+        return table;
+    }
+
+    private static String countryName(String code) {
+        return new Locale("", code).getDisplayCountry(Locale.ENGLISH);
+    }
+
+    private static String mainZone(String code) {
+        String zone = COUNTRY_ZONES.get(code);
+        if (zone != null) return zone;
+        List<String[]> zones = COUNTRY_ZONE_TABLE.get(code);
+        return zones == null ? null : zones.get(0)[0];
+    }
+
+    private static ZoneOption option(String value, String name, String zone, String group, Instant now) {
+        String offset = offsetLabel(ZoneId.of(zone), now);
+        return new ZoneOption(value, name + " (" + zone + ", " + offset + ")", name, zone, offset, group);
+    }
+
     public List<ZoneOption> listOptions() {
         Instant now = Instant.now();
+
+        // Every country; countries with several zones get one entry per zone.
         List<ZoneOption> countries = new ArrayList<>();
-        COUNTRY_ZONES.forEach((code, zone) -> {
-            String name = new Locale("", code).getDisplayCountry(Locale.ENGLISH);
-            String offset = offsetLabel(ZoneId.of(zone), now);
-            countries.add(new ZoneOption("country:" + code, name + " (" + zone + ", " + offset + ")",
-                    zone, offset, "Countries"));
+        COUNTRY_ZONE_TABLE.forEach((code, zones) -> {
+            String name = countryName(code);
+            String main = mainZone(code);
+            if (zones.size() == 1) {
+                countries.add(option("country:" + code, name, main, "Countries", now));
+                return;
+            }
+            // Main zone first, then east to west, so the common choice is on top.
+            List<String[]> ordered = new ArrayList<>(zones);
+            ordered.sort(Comparator.<String[]>comparingInt(z -> z[0].equals(main) ? 0 : 1)
+                    .thenComparingInt(z -> -ZoneId.of(z[0]).getRules().getOffset(now).getTotalSeconds())
+                    .thenComparing(z -> z[1]));
+            for (String[] z : ordered) {
+                String desc = z[1].isBlank() ? z[0].substring(z[0].lastIndexOf('/') + 1).replace('_', ' ') : z[1];
+                String value = z[0].equals(main) ? "country:" + code : "country:" + code + ":" + z[0];
+                countries.add(option(value, name + " – " + desc, z[0], "Countries", now));
+            }
         });
-        countries.sort(Comparator.comparing(ZoneOption::label));
+        countries.sort(Comparator.comparing(o -> o.name().split(" – ")[0])); // stable: keeps zone order
+
+        List<ZoneOption> states = new ArrayList<>();
+        US_STATES.forEach((code, s) ->
+                states.add(option("state:" + code, s[0] + ", United States", s[1], "US states", now)));
 
         List<ZoneOption> zones = ZoneId.getAvailableZoneIds().stream()
                 .filter(id -> id.contains("/") && !id.startsWith("Etc/") && !id.startsWith("SystemV/"))
                 .sorted()
                 .map(id -> {
                     String offset = offsetLabel(ZoneId.of(id), now);
-                    return new ZoneOption(id, id.replace('_', ' ') + " (" + offset + ")", id, offset, "All time zones");
+                    String name = id.replace('_', ' ');
+                    return new ZoneOption(id, name + " (" + offset + ")", name, id, offset, "All time zones");
                 })
                 .toList();
 
         List<ZoneOption> all = new ArrayList<>(countries);
+        all.addAll(states);
         all.addAll(zones);
         return all;
     }
 
-    /** Accepts either a raw IANA zone id or "country:XX". */
+    /** Accepts a raw IANA zone id, "country:XX", "country:XX:Zone/Id" or "state:XX". */
     public ZoneId resolve(String value) {
+        if (value.startsWith("state:")) {
+            String[] s = US_STATES.get(value.substring(6).toUpperCase(Locale.ROOT));
+            if (s == null) throw new IllegalArgumentException("Unknown US state: " + value);
+            return ZoneId.of(s[1]);
+        }
         if (value.startsWith("country:")) {
-            String zone = COUNTRY_ZONES.get(value.substring(8).toUpperCase(Locale.ROOT));
+            String[] parts = value.split(":", 3);
+            String code = parts[1].toUpperCase(Locale.ROOT);
+            if (parts.length == 3) {
+                List<String[]> zones = COUNTRY_ZONE_TABLE.getOrDefault(code, List.of());
+                if (zones.stream().noneMatch(z -> z[0].equals(parts[2])))
+                    throw new IllegalArgumentException("Unknown zone for " + code + ": " + parts[2]);
+                return ZoneId.of(parts[2]);
+            }
+            String zone = mainZone(code);
             if (zone == null) throw new IllegalArgumentException("Unknown country: " + value);
             return ZoneId.of(zone);
         }

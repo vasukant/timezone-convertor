@@ -21,12 +21,25 @@ const ALIASES = {
   'America/Denver': 'colorado mst mountain',
 };
 
+const GROUP_ORDER = { Countries: 0, 'US states': 1, 'All time zones': 2 };
+
+// Aliases for an option: its own, its country's (country:US:America/Chicago -> country:US),
+// and for US states the two-letter code plus the US aliases.
+function aliasesFor(value) {
+  const country = value.split(':').slice(0, 2).join(':');
+  let extra = `${ALIASES[value] || ''} ${value !== country ? ALIASES[country] || '' : ''}`;
+  if (value.startsWith('state:')) extra += ` ${value.slice(6).toLowerCase()} usa us america`;
+  return extra.toLowerCase();
+}
+
 function score(option, q) {
+  const name = (option.name || option.label).toLowerCase();
   const label = option.label.toLowerCase();
-  const words = `${label} ${ALIASES[option.value] || ''}`.split(/[\s/(),_]+/);
-  if (label.startsWith(q)) return 0;
+  const aliases = aliasesFor(option.value);
+  const words = `${label} ${aliases}`.split(/[\s/(),_–-]+/);
+  if (name.startsWith(q)) return 0;
   if (words.some((w) => w.startsWith(q))) return 1;
-  if (label.includes(q) || (ALIASES[option.value] || '').includes(q)) return 2;
+  if (label.includes(q) || aliases.includes(q)) return 2;
   return -1;
 }
 
@@ -37,15 +50,16 @@ export default function ZonePicker({ id, label, options, value, onChange }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const listRef = useRef(null);
+  const inputRef = useRef(null);
 
   const suggestions = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return options.filter((o) => o.group === 'Countries');
+    if (!q) return options.filter((o) => o.group !== 'All time zones');
     return options
       .map((o) => ({ o, s: score(o, q) }))
       .filter((x) => x.s >= 0)
-      .sort((a, b) => a.s - b.s || (a.o.group === 'Countries' ? -1 : 1) - (b.o.group === 'Countries' ? -1 : 1))
-      .slice(0, 40)
+      .sort((a, b) => a.s - b.s || GROUP_ORDER[a.o.group] - GROUP_ORDER[b.o.group])
+      .slice(0, 60)
       .map((x) => x.o);
   }, [options, query]);
 
@@ -59,6 +73,7 @@ export default function ZonePicker({ id, label, options, value, onChange }) {
     onChange(o.value);
     setQuery('');
     setOpen(false);
+    inputRef.current?.blur(); // the next click opens a fresh, empty search
   }
 
   function onKeyDown(e) {
@@ -75,6 +90,7 @@ export default function ZonePicker({ id, label, options, value, onChange }) {
     } else if (e.key === 'Escape') {
       setOpen(false);
       setQuery('');
+      inputRef.current?.blur();
     }
   }
 
@@ -83,6 +99,7 @@ export default function ZonePicker({ id, label, options, value, onChange }) {
       <label htmlFor={id}>{label}</label>
       <input
         id={id}
+        ref={inputRef}
         role="combobox"
         aria-expanded={open}
         aria-controls={`${id}-list`}
@@ -98,8 +115,15 @@ export default function ZonePicker({ id, label, options, value, onChange }) {
           setOpen(false);
           setQuery('');
         }}
+        onClick={() => {
+          if (!open) {
+            setQuery('');
+            setOpen(true);
+          }
+        }}
         onChange={(e) => {
-          setQuery(e.target.value);
+          // If the list was closed the box still showed the chosen label; start from the typed text only.
+          setQuery(open ? e.target.value : e.nativeEvent.data || '');
           setOpen(true);
         }}
         onKeyDown={onKeyDown}
@@ -119,9 +143,9 @@ export default function ZonePicker({ id, label, options, value, onChange }) {
               }}
               onMouseEnter={() => setActive(i)}
             >
-              <span>{o.label.replace(/ \(.*\)$/, '')}</span>
+              <span>{o.name || o.label}</span>
               <span className="hint">
-                {o.group === 'Countries' ? o.zoneId + ' · ' : ''}
+                {o.group !== 'All time zones' ? o.zoneId + ' · ' : ''}
                 {o.offset}
               </span>
             </li>
