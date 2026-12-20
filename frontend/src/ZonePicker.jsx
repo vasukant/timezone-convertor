@@ -1,42 +1,133 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
-// A select with a search box above it, grouped into Countries and All time zones.
+// Extra words people type that don't appear in the zone labels.
+const ALIASES = {
+  'country:IN': 'india bharat delhi new delhi mumbai bombay bangalore bengaluru chennai hyderabad pune ist',
+  'country:US': 'usa america united states new york washington boston miami est',
+  'country:GB': 'uk england britain great britain scotland wales gmt',
+  'country:AE': 'uae emirates abu dhabi',
+  'country:CN': 'china beijing prc',
+  'country:JP': 'japan jst',
+  'country:KR': 'south korea korea',
+  'country:AU': 'australia melbourne canberra aest',
+  'country:CA': 'canada ottawa montreal',
+  'country:DE': 'germany munich frankfurt cet',
+  'country:RU': 'russia',
+  'country:SA': 'saudi arabia ksa jeddah',
+  'country:NL': 'holland netherlands',
+  'country:CH': 'switzerland geneva',
+  'America/Los_Angeles': 'san francisco california seattle pst pacific',
+  'America/Chicago': 'texas dallas houston cst central',
+  'America/Denver': 'colorado mst mountain',
+};
+
+function score(option, q) {
+  const label = option.label.toLowerCase();
+  const words = `${label} ${ALIASES[option.value] || ''}`.split(/[\s/(),_]+/);
+  if (label.startsWith(q)) return 0;
+  if (words.some((w) => w.startsWith(q))) return 1;
+  if (label.includes(q) || (ALIASES[option.value] || '').includes(q)) return 2;
+  return -1;
+}
+
+// A type-ahead box: start typing a country or city and pick from the suggestions.
 export default function ZonePicker({ id, label, options, value, onChange }) {
+  const selected = options.find((o) => o.value === value);
   const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const listRef = useRef(null);
 
-  const groups = useMemo(() => {
+  const suggestions = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const filtered = q
-      ? options.filter((o) => o.label.toLowerCase().includes(q) || o.value === value)
-      : options;
-    return filtered.reduce((acc, o) => {
-      (acc[o.group] ||= []).push(o);
-      return acc;
-    }, {});
-  }, [options, query, value]);
+    if (!q) return options.filter((o) => o.group === 'Countries');
+    return options
+      .map((o) => ({ o, s: score(o, q) }))
+      .filter((x) => x.s >= 0)
+      .sort((a, b) => a.s - b.s || (a.o.group === 'Countries' ? -1 : 1) - (b.o.group === 'Countries' ? -1 : 1))
+      .slice(0, 40)
+      .map((x) => x.o);
+  }, [options, query]);
+
+  useEffect(() => setActive(0), [query]);
+
+  useEffect(() => {
+    listRef.current?.children[active]?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+
+  function choose(o) {
+    onChange(o.value);
+    setQuery('');
+    setOpen(false);
+  }
+
+  function onKeyDown(e) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setOpen(true);
+      setActive((a) => Math.min(a + 1, suggestions.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActive((a) => Math.max(a - 1, 0));
+    } else if (e.key === 'Enter' && open && suggestions[active]) {
+      e.preventDefault();
+      choose(suggestions[active]);
+    } else if (e.key === 'Escape') {
+      setOpen(false);
+      setQuery('');
+    }
+  }
 
   return (
-    <div className="field">
+    <div className="field combo">
       <label htmlFor={id}>{label}</label>
       <input
-        className="search"
-        type="search"
-        placeholder="Search country or city…"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        aria-label={`Search ${label}`}
+        id={id}
+        role="combobox"
+        aria-expanded={open}
+        aria-controls={`${id}-list`}
+        aria-autocomplete="list"
+        autoComplete="off"
+        placeholder="Type a country or city…"
+        value={open ? query : selected?.label || ''}
+        onFocus={(e) => {
+          setOpen(true);
+          e.target.select();
+        }}
+        onBlur={() => {
+          setOpen(false);
+          setQuery('');
+        }}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setOpen(true);
+        }}
+        onKeyDown={onKeyDown}
       />
-      <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
-        {Object.entries(groups).map(([group, items]) => (
-          <optgroup key={group} label={group}>
-            {items.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </optgroup>
-        ))}
-      </select>
+      {open && (
+        <ul id={`${id}-list`} role="listbox" className="suggestions" ref={listRef}>
+          {suggestions.length === 0 && <li className="empty">No match for “{query}”</li>}
+          {suggestions.map((o, i) => (
+            <li
+              key={o.value}
+              role="option"
+              aria-selected={i === active}
+              className={i === active ? 'active' : ''}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                choose(o);
+              }}
+              onMouseEnter={() => setActive(i)}
+            >
+              <span>{o.label.replace(/ \(.*\)$/, '')}</span>
+              <span className="hint">
+                {o.group === 'Countries' ? o.zoneId + ' · ' : ''}
+                {o.offset}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
