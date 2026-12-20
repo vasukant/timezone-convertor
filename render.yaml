@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: timezone-converter
+    name: timezone-convertor
     runtime: docker
     plan: free
     healthCheckPath: /api/config
