@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: timezone-converter
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/config
+    envVars:
+      - key: GOOGLE_CLIENT_ID
+        sync: false
